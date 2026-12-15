@@ -29,6 +29,16 @@ crime_spatial <- read_csv("./crime.csv", show_col_types = FALSE) |>
 zone_choices <- sort(unique(schools$zone))
 crime_types  <- if (!is.null(crime_type_col)) sort(unique(crime_spatial[[crime_type_col]])) else NULL
 
+
+# ---- 311 data - Blaine Fielder --------------------------------------------
+
+calls <- read_csv("./311_Phone_Call_Log_Mod.csv",
+                  show_col_types = FALSE) |>
+  mutate(call_date = as.Date(Call_Date))
+
+department_choices <- sort(unique(calls$Department))
+
+
 # ---- UI -------------------------------------------------------------------
 ui <- navbarPage(
   "South Bend Neighborhood Insights",
@@ -59,8 +69,32 @@ ui <- navbarPage(
     )
   ),
 
-  tabPanel("Placeholder",
-           h2("Placeholder")),
+  
+  # 311 Service Requests - Blaine Fielder
+  tabPanel(
+    "311 Service Requests",
+    sidebarLayout(
+      sidebarPanel(
+        width = 3,
+        selectInput("call_department", "Department",
+                    choices = c("All departments", department_choices)),
+        dateRangeInput("call_dates", "Date range",
+                       start = min(calls$call_date),
+                       end = max(calls$call_date),
+                       min = min(calls$call_date),
+                       max = max(calls$call_date)),
+        hr(),
+        htmlOutput("call_summary")
+      ),
+      mainPanel(
+        width = 9,
+        plotOutput("call_bar", height = 400),
+        br(),
+        plotOutput("call_trend", height = 350)
+      )
+    )
+  ),
+  
   tabPanel("Placeholder",
            h2("Placeholder")),
   tabPanel("Placeholder",
@@ -178,6 +212,71 @@ server <- function(input, output, session) {
       labs(x = if (input$metric == "n") "Crimes" else "Crimes per km²", y = NULL,
            title = "Top 15 school zones") 
   })
+  
+  
+  # ---- 311 Service Requests - Blaine Fielder ------------------------------
+  
+  filtered_calls <- reactive({
+    d <- calls |>
+      filter(call_date >= input$call_dates[1],
+             call_date <= input$call_dates[2])
+    
+    if (input$call_department != "All departments") {
+      d <- d |> filter(Department == input$call_department)
+    }
+    
+    d
+  })
+  
+  # Summary of selected calls
+  output$call_summary <- renderUI({
+    d <- filtered_calls()
+    
+    avg_duration <- if (all(is.na(d$duration_Seconds))) {
+      "N/A"
+    } else {
+      sprintf("%.1f seconds",
+              mean(d$duration_Seconds, na.rm = TRUE))
+    }
+    
+    HTML(sprintf("<b>Total calls:</b> %s<br>
+                  <b>Average call duration:</b> %s",
+                 format(nrow(d), big.mark = ","),
+                 avg_duration))
+  })
+  
+  # Most common reasons for calling 311
+  output$call_bar <- renderPlot({
+    d <- filtered_calls() |>
+      count(Called_About, sort = TRUE) |>
+      slice_max(n, n = 10, with_ties = FALSE)
+    
+    ggplot(d, aes(x = n,
+                  y = fct_reorder(Called_About, n))) +
+      geom_col(fill = "steelblue") +
+      labs(x = "Number of calls", y = NULL,
+           title = "Top 10 reasons for calling 311") +
+      theme_minimal()
+  })
+  
+  # Call volume over time
+  output$call_trend <- renderPlot({
+    d <- filtered_calls() |>
+      mutate(month = as.Date(format(call_date, "%Y-%m-01"))) |>
+      count(month)
+    
+    ggplot(d, aes(x = month, y = n)) +
+      geom_line(color = "steelblue", linewidth = 1) +
+      geom_point(color = "steelblue") +
+      scale_x_date(date_labels = "%b %Y",
+                   date_breaks = "1 month") +
+      labs(x = NULL, y = "Number of calls",
+           title = "311 call volume over time",
+           caption = "September 2016 and April 2017 are partial months.") +
+      theme_minimal(base_size = 13)
+  })
+  
+  
 }
 
 shinyApp(ui = ui, server = server)
