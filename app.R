@@ -24,7 +24,24 @@ schools <- schools |>
 crime_spatial <- read_csv("./crime.csv", show_col_types = FALSE) |>
   filter(!is.na(lon), !is.na(lat)) |>
   st_as_sf(coords = c("lon", "lat"), crs = 4326) |>
-  st_join(schools |> select(zone))
+  mutate(crime_id = row_number())
+
+# slider for schools zones
+max_radius_m <- 1000
+schools_m <- st_transform(schools, 32616)   # UTM 16N, units in meters
+crime_m   <- st_transform(crime_spatial, 32616)
+
+crime_school_pairs <- st_join(
+  crime_m |> select(crime_id),
+  schools_m |> select(zone_id, zone),
+  join = st_is_within_distance, dist = max_radius_m, left = FALSE
+)
+crime_school_pairs$dist_m <- as.numeric(st_distance(
+  crime_m[match(crime_school_pairs$crime_id, crime_m$crime_id), ],
+  schools_m[match(crime_school_pairs$zone_id, schools_m$zone_id), ],
+  by_element = TRUE
+))
+crime_school_pairs <- st_drop_geometry(crime_school_pairs)
 
 zone_choices <- sort(unique(schools$zone))
 crime_types  <- if (!is.null(crime_type_col)) sort(unique(crime_spatial[[crime_type_col]])) else NULL
@@ -88,6 +105,8 @@ ui <- navbarPage(
           selectInput("crime_type", "Crime type", choices = crime_types,
                       selected = crime_types, multiple = TRUE)
         },
+        sliderInput("radius", "Include crimes within this distance of a school (m)",
+                    min = 0, max = max_radius_m, value = 0, step = 50),
         radioButtons("metric", "Color zones by",
                      choices = c("Crime count" = "n", "Crimes per km²" = "density")), # is there a better way to do this? maybe look at this again. -a
         checkboxInput("show_points", "Show individual crime points", value = FALSE),
@@ -217,15 +236,38 @@ server <- function(input, output, session) {
     d
   })
 
-  zone_stats <- reactive({
-    counts <- filtered_crime() |>
-      st_drop_geometry() |>
-      filter(!is.na(zone)) |>
+  crimes_in_radius <- reactive({
+    crime_school_pairs |>
+      filter(dist_m <= input$radius, crime_id %in% filtered_crime()$crime_id)
+  })
+
+
+  zones_buffered <- reactive({
+    if (input$radius == 0) return(schools)
+    schools_m |>
+      st_buffer(input$radius) |>
+      mutate(area_km2 = as.numeric(st_area(geometry)) / 1e6) |>
+      st_transform(4326)
+  })
+
+  zone_table <- reactive({
+    counts <- crimes_in_radius() |>
+      distinct(zone, crime_id) |>
       count(zone)
-    schools |>
+    zones_buffered() |>
+      st_drop_geometry() |>
+      group_by(zone) |>
+      summarise(area_km2 = sum(area_km2)) |>
       left_join(counts, by = "zone") |>
       mutate(n = replace_na(n, 0L),
-             density = n / area_km2)
+             density = n / area_km2,
+             rank = min_rank(desc(density)))
+  })
+
+  zone_stats <- reactive({
+    zones_buffered() |>
+      select(zone, zone_id) |>
+      left_join(zone_table(), by = "zone")
   })
 
 
@@ -254,13 +296,22 @@ server <- function(input, output, session) {
         highlightOptions = highlightOptions(weight = 3, color = "#f03333", bringToFront = TRUE)
       ) |>
       addLegend("bottomright", pal = pal, values = vals, title = unit)
+
+    # thin outline of the actual school boundary inside each radius
+    if (input$radius > 0) {
+      proxy |> addPolylines(data = schools, group = "zones",
+                            color = "white", weight = 1, opacity = 0.9)
+    }
   })
 
   observe({
     proxy <- leafletProxy("map") |> clearGroup("points")
     if (isTRUE(input$show_points)) {
       pts <- filtered_crime()
-      if (input$zone != "All zones") pts <- pts |> filter(zone == input$zone)
+      if (input$zone != "All zones") {
+        ids <- crimes_in_radius() |> filter(zone == input$zone) |> pull(crime_id)
+        pts <- pts |> filter(crime_id %in% ids)
+      }
       proxy |> addCircleMarkers(data = pts, group = "points",
                                 radius = 2, color = "red", stroke = FALSE,
                                 fillOpacity = 0.6)
@@ -270,7 +321,7 @@ server <- function(input, output, session) {
   observeEvent(input$zone, {
     proxy <- leafletProxy("map") |> clearGroup("selected")
     target <- if (input$zone == "All zones") schools else schools |> filter(zone == input$zone)
-    bb <- st_bbox(target)
+    bb <- st_bbox(zones_buffered() |> filter(zone %in% target$zone))
     proxy |> fitBounds(bb[["xmin"]], bb[["ymin"]], bb[["xmax"]], bb[["ymax"]])
     if (input$zone != "All zones") {
       proxy |> addPolylines(data = target, group = "selected", color = "#08306b", weight = 4)
@@ -286,15 +337,17 @@ server <- function(input, output, session) {
   })
 
   output$summary <- renderUI({
-    z <- zone_stats() |> st_drop_geometry() |>
-      group_by(zone) |> summarise(n = sum(n), area_km2 = sum(area_km2)) |>
-      mutate(density = n / area_km2, rank = min_rank(desc(density)))
+    z <- zone_table()
+    n_near  <- n_distinct(crimes_in_radius()$crime_id)
+    n_other <- nrow(filtered_crime()) - n_near
+    where   <- if (input$radius == 0) "inside a school zone" else
+      sprintf("within %d m of a school", input$radius)
 
     if (input$zone == "All zones") {
-      HTML(sprintf("<b>All zones</b><br>%s crimes across %d zones<br>
-                    %s crimes outside any school zone",
-                   format(sum(z$n), big.mark = ","), nrow(z),
-                   format(sum(is.na(filtered_crime()$zone)), big.mark = ",")))
+      HTML(sprintf("<b>All zones</b><br>%s crimes %s<br>
+                    %s crimes elsewhere",
+                   format(n_near, big.mark = ","), where,
+                   format(n_other, big.mark = ",")))
     } else {
       s <- z |> filter(zone == input$zone)
       HTML(sprintf("<b>%s</b><br>%s crimes<br>%.1f crimes per km²<br>
@@ -304,10 +357,8 @@ server <- function(input, output, session) {
   })
 
   output$zone_bar <- renderPlot({
-    z <- zone_stats() |> st_drop_geometry() |>
-      group_by(zone) |> summarise(n = sum(n), area_km2 = sum(area_km2)) |>
-      mutate(density = n / area_km2,
-             value = .data[[input$metric]],
+    z <- zone_table() |>
+      mutate(value = .data[[input$metric]],
              selected = zone == input$zone) |>
       slice_max(value, n = 15)
 
@@ -584,7 +635,7 @@ server <- function(input, output, session) {
     }
   })
 
-# crimewave 
+# crimewave
   observe({
     proxy <- leafletProxy("lights_map") |> clearGroup("crimes")
     if (isTRUE(input$show_crimes)) {
