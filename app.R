@@ -617,8 +617,12 @@ server <- function(input, output, session) {
       )
   })
 
+  lights_map_ready <- reactiveVal(FALSE)
+  observeEvent(input$lights_map_zoom, lights_map_ready(TRUE), once = TRUE)
+
 # soft lights that glow
   observe({
+    req(lights_map_ready())
     proxy <- leafletProxy("lights_map") |> clearGroup("lights")
     if (isTRUE(input$show_lights)) {
       proxy |>
@@ -637,6 +641,7 @@ server <- function(input, output, session) {
 
 # crimewave
   observe({
+    req(lights_map_ready())
     proxy <- leafletProxy("lights_map") |> clearGroup("crimes")
     if (isTRUE(input$show_crimes)) {
       proxy |>
