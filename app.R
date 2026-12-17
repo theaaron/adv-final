@@ -62,6 +62,17 @@ census_map_data <- census_demo |>
   st_transform(4326)
 
 
+# ---- Street lights data ---------------------------------------------------
+
+lights <- read_csv("./Street_Lights.csv", show_col_types = FALSE) |>
+  select(lat = Lat, lon = Lon) |>
+  filter(!is.na(lat), !is.na(lon))
+
+light_crimes <- read_csv("./crime.csv", show_col_types = FALSE) |>
+  select(lat, lon) |>
+  filter(!is.na(lat), !is.na(lon))
+
+
 # ---- UI -------------------------------------------------------------------
 ui <- navbarPage(
   "South Bend Neighborhood Insights",
@@ -172,9 +183,26 @@ ui <- navbarPage(
   ),
 
 
+  # ---- Street Lights ------------------------------------------------------
+
   tabPanel(
-    "Placeholder",
-    h2("Placeholder")
+    "Street Lights",
+
+    sidebarLayout(
+      sidebarPanel(
+        width = 3,
+
+        checkboxInput("show_lights", "Show street lights", value = TRUE),
+        checkboxInput("show_crimes", "Show crimes", value = TRUE),
+
+        hr(),
+      ),
+
+      mainPanel(
+        width = 9,
+        leafletOutput("lights_map", height = 650)
+      )
+    )
   )
 )
 
@@ -521,6 +549,52 @@ server <- function(input, output, session) {
         y = "Census Tract"
       ) +
       theme_minimal(base_size = 13)
+  })
+
+
+  # ---- Street Lights ------------------------------------------------------
+
+  output$lights_map <- renderLeaflet({
+    leaflet(options = leafletOptions(preferCanvas = TRUE)) |>
+      addProviderTiles(providers$Esri.WorldTopoMap) |>
+      setView(lng = -86.25, lat = 41.68, zoom = 13) |>
+      addLegend(
+        position = "bottomright",
+        colors = c("#ffd54a", "#ff3b3b"),
+        labels = c("Street light", "Crime"),
+        opacity = 1
+      )
+  })
+
+# soft lights that glow
+  observe({
+    proxy <- leafletProxy("lights_map") |> clearGroup("lights")
+    if (isTRUE(input$show_lights)) {
+      proxy |>
+        addCircles(
+          data = lights, lng = ~lon, lat = ~lat, group = "lights",
+          radius = 30, stroke = FALSE,
+          fillColor = "#ffd54a", fillOpacity = 0.18
+        ) |>
+        addCircleMarkers(
+          data = lights, lng = ~lon, lat = ~lat, group = "lights",
+          radius = 1.5, stroke = FALSE,
+          fillColor = "#fff6c2", fillOpacity = 0.9
+        )
+    }
+  })
+
+# crimewave 
+  observe({
+    proxy <- leafletProxy("lights_map") |> clearGroup("crimes")
+    if (isTRUE(input$show_crimes)) {
+      proxy |>
+        addCircleMarkers(
+          data = light_crimes, lng = ~lon, lat = ~lat, group = "crimes",
+          radius = 2.5, stroke = FALSE,
+          fillColor = "#ff3b3b", fillOpacity = 0.8
+        )
+    }
   })
 
 }
