@@ -3,6 +3,11 @@ library(sf)
 library(tidyverse)
 library(leaflet)
 
+# yes, i am adding an api key to this repo, i think it will be okay. 
+carto_key  <- "cb1_5ria_1_949a0092180ddd0c88738a25"
+carto_dark <- paste0("https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png?key=", carto_key)
+carto_attr <- "&copy; OpenStreetMap contributors &copy; CARTO"
+
 zone_col <- "School"
 crime_type_col <- NULL
 
@@ -275,7 +280,7 @@ server <- function(input, output, session) {
   output$map <- renderLeaflet({
     bb <- st_bbox(schools)
     leaflet(options = leafletOptions(preferCanvas = TRUE)) |>
-      addProviderTiles(providers$Esri.WorldTopoMap) |>
+      addTiles(urlTemplate = carto_dark, attribution = carto_attr) |>
       fitBounds(bb[["xmin"]], bb[["ymin"]], bb[["xmax"]], bb[["ymax"]])
   })
 
@@ -490,7 +495,7 @@ server <- function(input, output, session) {
     )
 
     leaflet(census_map_data) |>
-      addProviderTiles(providers$Esri.WorldTopoMap) |>
+      addTiles(urlTemplate = carto_dark, attribution = carto_attr) |>
       addPolygons(
         fillColor = pal(map_values),
         fillOpacity = 0.8,
@@ -607,7 +612,7 @@ server <- function(input, output, session) {
 
   output$lights_map <- renderLeaflet({
     leaflet(options = leafletOptions(preferCanvas = TRUE)) |>
-      addProviderTiles(providers$Esri.WorldTopoMap) |>
+      addTiles(urlTemplate = carto_dark, attribution = carto_attr) |>
       setView(lng = -86.25, lat = 41.68, zoom = 13) |>
       addLegend(
         position = "bottomright",
