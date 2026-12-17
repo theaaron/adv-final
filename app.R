@@ -32,11 +32,34 @@ crime_types  <- if (!is.null(crime_type_col)) sort(unique(crime_spatial[[crime_t
 
 # ---- 311 data - Blaine Fielder --------------------------------------------
 
-calls <- read_csv("./311_Phone_Call_Log_Mod.csv",
-                  show_col_types = FALSE) |>
+calls <- read_csv(
+  "./311_Phone_Call_Log_Mod.csv",
+  show_col_types = FALSE
+) |>
   mutate(call_date = as.Date(Call_Date))
 
 department_choices <- sort(unique(calls$Department))
+
+
+# ---- Census data - Nardine ------------------------------------------------
+
+census <- st_read(
+  "./Census_Data/2020_CensusData.shp",
+  quiet = TRUE
+) |>
+  st_make_valid()
+
+census_demo <- census |>
+  mutate(
+    school_age = A01001_3 + A01001_4 + A01001_5,
+    school_age_pct = school_age / A00001_1 * 100,
+    median_income = A14006_1,
+    owner_occupied_pct = A10060_2 / A10060_1 * 100,
+    below_200_pct = B13004_4 / B13004_1 * 100
+  )
+
+census_map_data <- census_demo |>
+  st_transform(4326)
 
 
 # ---- UI -------------------------------------------------------------------
@@ -69,23 +92,36 @@ ui <- navbarPage(
     )
   ),
 
-  
-  # 311 Service Requests - Blaine Fielder
+
+  # ---- 311 Service Requests - Blaine Fielder ------------------------------
+
   tabPanel(
     "311 Service Requests",
+
     sidebarLayout(
       sidebarPanel(
         width = 3,
-        selectInput("call_department", "Department",
-                    choices = c("All departments", department_choices)),
-        dateRangeInput("call_dates", "Date range",
-                       start = min(calls$call_date),
-                       end = max(calls$call_date),
-                       min = min(calls$call_date),
-                       max = max(calls$call_date)),
+
+        selectInput(
+          "call_department",
+          "Department",
+          choices = c("All departments", department_choices)
+        ),
+
+        dateRangeInput(
+          "call_dates",
+          "Date range",
+          start = min(calls$call_date, na.rm = TRUE),
+          end = max(calls$call_date, na.rm = TRUE),
+          min = min(calls$call_date, na.rm = TRUE),
+          max = max(calls$call_date, na.rm = TRUE)
+        ),
+
         hr(),
+
         htmlOutput("call_summary")
       ),
+
       mainPanel(
         width = 9,
         plotOutput("call_bar", height = 400),
@@ -94,11 +130,52 @@ ui <- navbarPage(
       )
     )
   ),
-  
-  tabPanel("Placeholder",
-           h2("Placeholder")),
-  tabPanel("Placeholder",
-           h2("Placeholder"))
+
+
+  # ---- Census & Demographics - Nardine ------------------------------------
+
+  tabPanel(
+    "Census & Demographics",
+
+    sidebarLayout(
+      sidebarPanel(
+        width = 3,
+
+        selectInput(
+          "census_metric",
+          "Choose demographic measure",
+          choices = c(
+            "School-aged population (5–17) %" = "school_age_pct",
+            "Median household income" = "median_income",
+            "Owner-occupied housing (%)" = "owner_occupied_pct",
+            "Population below 200% of poverty (%)" = "below_200_pct"
+          )
+        ),
+
+        hr(),
+
+        htmlOutput("census_summary")
+      ),
+
+      mainPanel(
+        width = 9,
+
+        h3("St. Joseph County Census Tracts"),
+
+        leafletOutput("census_map", height = 550),
+
+        br(),
+
+        plotOutput("census_chart", height = 400)
+      )
+    )
+  ),
+
+
+  tabPanel(
+    "Placeholder",
+    h2("Placeholder")
+  )
 )
 
 # ---- Server ---------------------------------------------------------------
@@ -206,77 +283,246 @@ server <- function(input, output, session) {
              selected = zone == input$zone) |>
       slice_max(value, n = 15)
 
-    ggplot(z, aes(x = value, y = fct_reorder(zone, value), fill = selected)) + 
+    ggplot(z, aes(x = value, y = fct_reorder(zone, value), fill = selected)) +
       geom_col() +
       scale_fill_manual(values = c(`FALSE` = "grey60", `TRUE` = "#d7301f"), guide = "none") +
       labs(x = if (input$metric == "n") "Crimes" else "Crimes per km²", y = NULL,
-           title = "Top 15 school zones") 
+           title = "Top 15 school zones")
   })
-  
-  
+
+
   # ---- 311 Service Requests - Blaine Fielder ------------------------------
-  
+
   filtered_calls <- reactive({
     d <- calls |>
-      filter(call_date >= input$call_dates[1],
-             call_date <= input$call_dates[2])
-    
+      filter(
+        call_date >= input$call_dates[1],
+        call_date <= input$call_dates[2]
+      )
+
     if (input$call_department != "All departments") {
-      d <- d |> filter(Department == input$call_department)
+      d <- d |>
+        filter(Department == input$call_department)
     }
-    
+
     d
   })
-  
+
+
   # Summary of selected calls
+
   output$call_summary <- renderUI({
     d <- filtered_calls()
-    
+
     avg_duration <- if (all(is.na(d$duration_Seconds))) {
       "N/A"
     } else {
-      sprintf("%.1f seconds",
-              mean(d$duration_Seconds, na.rm = TRUE))
+      sprintf(
+        "%.1f seconds",
+        mean(d$duration_Seconds, na.rm = TRUE)
+      )
     }
-    
-    HTML(sprintf("<b>Total calls:</b> %s<br>
-                  <b>Average call duration:</b> %s",
-                 format(nrow(d), big.mark = ","),
-                 avg_duration))
+
+    HTML(sprintf(
+      "<b>Total calls:</b> %s<br>
+       <b>Average call duration:</b> %s",
+      format(nrow(d), big.mark = ","),
+      avg_duration
+    ))
   })
-  
+
+
   # Most common reasons for calling 311
+
   output$call_bar <- renderPlot({
     d <- filtered_calls() |>
       count(Called_About, sort = TRUE) |>
       slice_max(n, n = 10, with_ties = FALSE)
-    
-    ggplot(d, aes(x = n,
-                  y = fct_reorder(Called_About, n))) +
+
+    ggplot(
+      d,
+      aes(
+        x = n,
+        y = fct_reorder(Called_About, n)
+      )
+    ) +
       geom_col(fill = "steelblue") +
-      labs(x = "Number of calls", y = NULL,
-           title = "Top 10 reasons for calling 311") +
+      labs(
+        x = "Number of calls",
+        y = NULL,
+        title = "Top 10 reasons for calling 311"
+      ) +
       theme_minimal()
   })
-  
+
+
   # Call volume over time
+
   output$call_trend <- renderPlot({
     d <- filtered_calls() |>
-      mutate(month = as.Date(format(call_date, "%Y-%m-01"))) |>
+      mutate(
+        month = as.Date(format(call_date, "%Y-%m-01"))
+      ) |>
       count(month)
-    
+
     ggplot(d, aes(x = month, y = n)) +
       geom_line(color = "steelblue", linewidth = 1) +
       geom_point(color = "steelblue") +
-      scale_x_date(date_labels = "%b %Y",
-                   date_breaks = "1 month") +
-      labs(x = NULL, y = "Number of calls",
-           title = "311 call volume over time",
-           caption = "September 2016 and April 2017 are partial months.") +
+      scale_x_date(
+        date_labels = "%b %Y",
+        date_breaks = "1 month"
+      ) +
+      labs(
+        x = NULL,
+        y = "Number of calls",
+        title = "311 call volume over time",
+        caption = "September 2016 and April 2017 are partial months."
+      ) +
       theme_minimal(base_size = 13)
   })
-  
-  
+
+
+  # ---- Census & Demographics - Nardine -----------------------------------
+
+
+  # Census map
+
+  output$census_map <- renderLeaflet({
+
+    metric <- input$census_metric
+    req(metric)
+
+    # Different color palettes for each demographic category
+
+    palette_name <- switch(
+      metric,
+      school_age_pct = "Blues",
+      median_income = "Greens",
+      owner_occupied_pct = "Purples",
+      below_200_pct = "Reds"
+    )
+
+    map_values <- census_map_data[[metric]]
+
+    pal <- colorNumeric(
+      palette = palette_name,
+      domain = map_values,
+      na.color = "transparent"
+    )
+
+    leaflet(census_map_data) |>
+      addProviderTiles(providers$Esri.WorldTopoMap) |>
+      addPolygons(
+        fillColor = pal(map_values),
+        fillOpacity = 0.8,
+        color = "white",
+        weight = 1,
+        label = paste0(
+          "Tract: ", census_map_data$GEOID,
+          " | Value: ", round(map_values, 1)
+        )
+      ) |>
+      addLegend(
+        position = "bottomright",
+        pal = pal,
+        values = map_values,
+        title = switch(
+          metric,
+          school_age_pct = "School-aged Population (%)",
+          median_income = "Median Household Income ($)",
+          owner_occupied_pct = "Owner-occupied Housing (%)",
+          below_200_pct = "Below 200% Poverty (%)"
+        )
+      ) |>
+      setView(
+        lng = -86.25,
+        lat = 41.68,
+        zoom = 12
+      )
+  })
+
+
+  # Census summary
+
+  output$census_summary <- renderUI({
+
+    req(input$census_metric)
+
+    metric <- input$census_metric
+
+    if (metric == "school_age_pct") {
+
+      title <- "Average school-aged population"
+
+      value <- paste0(
+        round(mean(census_map_data$school_age_pct, na.rm = TRUE), 1),
+        "%"
+      )
+
+    } else if (metric == "median_income") {
+
+      title <- "Average tract median household income"
+
+      value <- paste0(
+        "$",
+        format(
+          round(mean(census_map_data$median_income, na.rm = TRUE)),
+          big.mark = ","
+        )
+      )
+
+    } else if (metric == "owner_occupied_pct") {
+
+      title <- "Average owner-occupied housing"
+
+      value <- paste0(
+        round(mean(census_map_data$owner_occupied_pct, na.rm = TRUE), 1),
+        "%"
+      )
+
+    } else {
+
+      title <- "Average population below 200% of poverty threshold"
+
+      value <- paste0(
+        round(mean(census_map_data$below_200_pct, na.rm = TRUE), 1),
+        "%"
+      )
+    }
+
+    HTML(paste0(
+      "<b>", title, "</b><br>",
+      "<span style='font-size:22px;'>", value, "</span><br><br>",
+      "Across ", nrow(census_map_data), " census tracts."
+    ))
+  })
+
+
+  # Census chart: Top 10 tracts by school-aged population
+
+  output$census_chart <- renderPlot({
+
+    chart_data <- census_map_data |>
+      st_drop_geometry() |>
+      arrange(desc(school_age_pct)) |>
+      slice_head(n = 10)
+
+    ggplot(
+      chart_data,
+      aes(
+        x = school_age_pct,
+        y = fct_reorder(GEOID, school_age_pct)
+      )
+    ) +
+      geom_col(fill = "steelblue") +
+      labs(
+        title = "Top 10 Census Tracts by School-Aged Population",
+        x = "Population ages 5–17 (%)",
+        y = "Census Tract"
+      ) +
+      theme_minimal(base_size = 13)
+  })
+
 }
 
 shinyApp(ui = ui, server = server)
